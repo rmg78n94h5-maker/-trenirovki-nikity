@@ -1,0 +1,72 @@
+name: Apply Kimi update
+
+on:
+  push:
+    branches:
+      - agent-updates
+    paths:
+      - agent-update.patch
+
+permissions:
+  contents: write
+
+jobs:
+  apply-update:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Get update branch
+        uses: actions/checkout@v4
+        with:
+          ref: agent-updates
+          fetch-depth: 0
+
+      - name: Prepare patch
+        run: |
+          test -s agent-update.patch
+          cp agent-update.patch /tmp/agent-update.patch
+          sha256sum /tmp/agent-update.patch
+
+      - name: Get current main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Apply patch
+        run: |
+          git apply --check /tmp/agent-update.patch
+          git apply /tmp/agent-update.patch
+          if git diff --name-only | grep -q '^\.github/workflows/'; then
+            echo 'Patch must not change workflow files.'
+            exit 1
+          fi
+
+      - name: Verify application
+        run: |
+          git diff --check
+          node --check app.js
+          node --check db.js
+          node --check seed.js
+          node --check exercise-guides.js
+          node --check exercise-cards.js
+          node --check offline-guide.js
+          node --check service-worker.js
+          node --check version.js
+          python3 -m json.tool manifest.webmanifest > /dev/null
+
+      - name: Commit and push update
+        run: |
+          if [ -z "$(git status --porcelain)" ]; then
+            echo 'Patch produced no changes.'
+            exit 0
+          fi
+          title=$(sed -n 's/^Subject: \[PATCH[^]]*\] //p' /tmp/agent-update.patch | head -n 1)
+          if [ -z "$title" ]; then
+            title='Kimi: обновление приложения'
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -A
+          git commit -m "$title" -m 'Автоматически применено через GitHub Actions после проверок.'
+          git push origin main
+          git log -1 --oneline
