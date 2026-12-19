@@ -233,6 +233,20 @@
     return muscleGroups.find((group) => group.id === groupId)?.label || String(groupId || '');
   }
 
+  function pluralizeRu(value, one, few, many) {
+    const number = Math.abs(Math.trunc(Number(value) || 0));
+    const lastTwo = number % 100;
+    const last = number % 10;
+    if (lastTwo >= 11 && lastTwo <= 14) return many;
+    if (last === 1) return one;
+    if (last >= 2 && last <= 4) return few;
+    return many;
+  }
+
+  function workoutCountLabel(value) {
+    return `${value} ${pluralizeRu(value, 'тренировка', 'тренировки', 'тренировок')}`;
+  }
+
   const muscleGroupMap = {
     pushups: ['chest', 'triceps'],
     'chair-incline-pushups': ['chest', 'triceps'],
@@ -865,7 +879,7 @@
         mode: schedule.mode,
         due: true,
         label: schedule.daysPerWeek ? `${schedule.daysPerWeek} раз/нед.` : 'свободный цикл',
-        detail: schedule.daysPerWeek ? `План: ${schedule.daysPerWeek} тренировок в неделю` : 'Тренируйся по готовности и продолжай цикл',
+        detail: schedule.daysPerWeek ? `План: ${workoutCountLabel(schedule.daysPerWeek)} в неделю` : 'Тренируйся по готовности и продолжай цикл',
       };
     }
     const lastWorkout = completedWorkoutList(state.workouts)[0] || null;
@@ -6884,7 +6898,7 @@
     const headline = waistDiff !== null
       ? `${formatSignedBodyValue(waistDiff)} см`
       : workouts.length
-        ? `${workouts.length} тренировок`
+        ? workoutCountLabel(workouts.length)
         : 'Начинаем отсчёт';
     const summary = waistDiff === null
       ? (workouts.length ? 'Тренировки сохраняются — добавь свежий замер талии, чтобы увидеть изменение формы.' : 'Сохрани первую тренировку и добавь замеры — здесь появится человеческий вывод.')
@@ -7357,7 +7371,7 @@
     const report = weeklyTrainingReport();
     const loadTrend = report.loadDiff === null ? 'нет прошлой недели' : `${report.loadDiff > 0 ? '+' : ''}${report.loadDiff}% к прошлой неделе`;
     return `
-      <section class="section"><div class="card weekly-coach-hero"><span class="eyebrow">Умный отчёт за 7 дней</span><h2>${escapeHTML(report.insight)}</h2><p>${report.current.length ? `${report.current.length} тренировок · ${report.minutes} минут · ${report.sets} рабочих подходов` : 'После первой завершённой тренировки здесь появятся сравнения и следующий фокус.'}</p></div></section>
+      <section class="section"><div class="card weekly-coach-hero"><span class="eyebrow">Умный отчёт за 7 дней</span><h2>${escapeHTML(report.insight)}</h2><p>${report.current.length ? `${workoutCountLabel(report.current.length)} · ${report.minutes} минут · ${report.sets} рабочих подходов` : 'После первой завершённой тренировки здесь появятся сравнения и следующий фокус.'}</p></div></section>
       <section class="section"><div class="stats-grid">
         <div class="stat"><div class="stat-value">${report.current.length}</div><div class="stat-label">тренировки</div></div>
         <div class="stat"><div class="stat-value">${report.completion || 0}%</div><div class="stat-label">выполнение</div></div>
@@ -7596,7 +7610,7 @@
   function profileBuilderScheduleText(draft) {
     return draft.scheduleMode === 'every_other_day'
       ? 'Через день · тренировка и день отдыха по очереди'
-      : `${draft.daysPerWeek} тренировок в неделю`;
+      : `${workoutCountLabel(draft.daysPerWeek)} в неделю`;
   }
 
   function profileBuilderEquipmentValues(draft) {
@@ -7728,7 +7742,7 @@
     </div>`;
   }
 
-  function renderProfileBuilder() {
+  function renderProfileBuilder(resetScroll = false) {
     const draft = state.profileBuilder || defaultProfileBuilderDraft(!state.profiles.length);
     state.profileBuilder = draft;
     const header = profileBuilderHeader(draft);
@@ -7752,6 +7766,11 @@
       showModal(`<div class="modal-head"><div><div class="eyebrow">Новый профиль</div><h2>Конструктор программы</h2></div><button class="modal-close" data-close>×</button></div>${shell}`);
     }
     bindProfileBuilderEvents(draft.firstRun ? document : el.modalRoot);
+    if (resetScroll) {
+      document.querySelector('.app-shell')?.scrollTo({ top: 0, behavior: 'auto' });
+      const modal = el.modalRoot.querySelector('.modal');
+      if (modal) modal.scrollTop = 0;
+    }
   }
 
   function readProfileBuilderInputs(root) {
@@ -7820,14 +7839,14 @@
     root.querySelector('#profile-builder-back')?.addEventListener('click', () => {
       readProfileBuilderInputs(root);
       draft.step = Math.max(0, draft.step - 1);
-      renderProfileBuilder();
+      renderProfileBuilder(true);
     });
     root.querySelector('#profile-builder-next')?.addEventListener('click', async () => {
       readProfileBuilderInputs(root);
       if (draft.step === 0 && !draft.name) return toast('Введи имя профиля');
       if (draft.step < 6) {
         draft.step += 1;
-        renderProfileBuilder();
+        renderProfileBuilder(true);
         return;
       }
       await createProfileFromBuilder(draft);
@@ -10532,7 +10551,7 @@
     else if (daysWithoutFullRest >= 4 && fullRestDays7 <= 1) push('no-full-rest-watch', 'Мало полного отдыха', `${daysWithoutFullRest} дня без пустого дня в календаре`, 1);
 
     if (trainingDays7 >= 5 && fullRestDays7 <= 1) push('dense-week', 'Плотная неделя', `${trainingDays7} тренировочных дней за 7 дней и мало полного отдыха`, 2);
-    if (throughDayPattern) push('through-day-ok', 'Тренировки через отдых', `${trainingDays7} тренировки за неделю, но между ними были дни восстановления`, -2);
+    if (throughDayPattern) push('through-day-ok', 'Тренировки через отдых', `${workoutCountLabel(trainingDays7)} за неделю, но между ними были дни восстановления`, -2);
 
     const completed = completedWorkoutList(state.workouts);
     const recentHard = completed.slice(0, 4).filter(isHardWorkout).length;

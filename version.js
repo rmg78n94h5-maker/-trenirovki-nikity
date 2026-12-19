@@ -1,7 +1,7 @@
 (() => {
   'use strict';
 
-  const version = '2.3.0';
+  const version = '2.3.1';
 
   globalThis.NIKITA_APP = Object.freeze({
     version,
