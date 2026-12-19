@@ -1,18 +1,15 @@
 // Маркер релиза меняется вместе с version.js, чтобы iPhone точно установил новый Service Worker.
-const SERVICE_WORKER_RELEASE = '2.3.1';
+const SERVICE_WORKER_RELEASE = '2.4.0';
 importScripts(`./version.js?v=${SERVICE_WORKER_RELEASE}`);
 if (self.NIKITA_APP.version !== SERVICE_WORKER_RELEASE) throw new Error('Версии приложения и Service Worker не совпадают');
 const CACHE_NAME = self.NIKITA_APP.cacheName;
-const APP_SHELL = [
+const CORE_APP_SHELL = [
   './',
   './index.html',
   './styles.css',
   './exercise-cards.css',
   './version.js',
   './seed.js',
-  './exercise-guides.js',
-  './offline-guide.js',
-  './foods-ru-v1.json',
   './db.js',
   './app.js',
   './exercise-cards.js',
@@ -22,11 +19,25 @@ const APP_SHELL = [
   './icons/apple-touch-icon.png',
   './icons/maskable-512.png'
 ];
+const OPTIONAL_APP_SHELL = [
+  './exercise-guides.js',
+  './offline-guide.js',
+  './foods-ru-v1.json'
+];
+const APP_SHELL = [...CORE_APP_SHELL, ...OPTIONAL_APP_SHELL];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(APP_SHELL.map((url) => new Request(url, { cache: 'reload' }))))
-  );
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE_NAME);
+    await cache.addAll(CORE_APP_SHELL.map((url) => new Request(url, { cache: 'reload' })));
+    await Promise.all(OPTIONAL_APP_SHELL.map(async (url) => {
+      try {
+        await cache.add(new Request(url, { cache: 'reload' }));
+      } catch (error) {
+        console.warn(`Дополнительный ресурс не закэширован: ${url}`, error);
+      }
+    }));
+  })());
   self.skipWaiting();
 });
 

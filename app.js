@@ -4307,17 +4307,29 @@
   }
 
   function showFinishWorkoutModal() {
-    const pct = workoutCompletion(state.currentWorkout);
+    const workout = state.currentWorkout;
+    if (!workout) return;
+    const pct = workoutCompletion(workout);
+    const canChooseCycleAction = workout.shouldAdvanceCycle !== false;
     showModal(`
       <div class="modal-head"><h2>Завершить тренировку</h2><button class="modal-close" data-close>×</button></div>
       <div class="stats-grid">
         <div class="stat"><div class="stat-value">${pct}%</div><div class="stat-label">выполнено</div></div>
-        <div class="stat"><div class="stat-value">${formatDuration(elapsedSeconds(state.currentWorkout.startedAt))}</div><div class="stat-label">длительность</div></div>
+        <div class="stat"><div class="stat-value">${formatDuration(elapsedSeconds(workout.startedAt))}</div><div class="stat-label">длительность</div></div>
       </div>
-      ${pct < 50 ? `<div class="notice warning" style="margin-top:12px">Выполнено меньше половины. Это не провал: тренировка сохранится как есть и план не сломается.</div>` : ''}
-      <button class="button primary full" id="confirm-finish" style="margin-top:14px">Сохранить результат</button>
+      ${pct < 100 ? `<div class="notice ${pct < 50 ? 'warning' : ''}" style="margin-top:12px">Тренировка сохранится как есть. Незавершённые подходы сами по себе не снизят рекомендуемый вес.</div>` : ''}
+      ${canChooseCycleAction ? `
+        <button class="button primary full" id="confirm-finish-advance" type="button" style="margin-top:14px">Сохранить и перейти к следующему дню</button>
+        <button class="button secondary full" id="confirm-finish-repeat" type="button" style="margin-top:10px">Сохранить и повторить этот день</button>
+        <div class="help center" style="margin-top:9px">При повторе текущий день останется выбранным в плане.</div>
+      ` : '<button class="button primary full" id="confirm-finish" type="button" style="margin-top:14px">Сохранить результат</button>'}
     `);
-    document.getElementById('confirm-finish').addEventListener('click', finishWorkout);
+    if (canChooseCycleAction) {
+      document.getElementById('confirm-finish-advance').addEventListener('click', () => finishWorkout(true));
+      document.getElementById('confirm-finish-repeat').addEventListener('click', () => finishWorkout(false));
+    } else {
+      document.getElementById('confirm-finish').addEventListener('click', () => finishWorkout(false));
+    }
   }
 
   function workoutSummaryAdvice(workout) {
@@ -4349,24 +4361,29 @@
       </div>
       <div class="workout-finish-progress"><span style="width:${workout.completionPct}%"></span></div>
       <div class="help center">Выполнено ${workout.completionPct}% · оценено упражнений: ${feedbackCount}</div>
+      ${workout.cycleAction === 'repeat' ? '<div class="notice" style="margin-top:12px">Текущий день оставлен в плане — следующая тренировка начнётся с него.</div>' : workout.cycleAction === 'advance' ? '<div class="notice" style="margin-top:12px">План переключён на следующий день.</div>' : ''}
       ${workout.records?.length ? `<div class="workout-finish-records"><strong>Новые результаты</strong>${workout.records.slice(0, 4).map((record) => `<span>🏆 ${escapeHTML(record.title || record.text || record.label || 'Личный рекорд')}</span>`).join('')}</div>` : ''}
       ${workout.progression?.some((row) => row?.text) ? `<div class="workout-next-plan"><div class="section-head"><h3>На следующий раз</h3><span class="chip">предложения</span></div>${workout.progression.filter((row) => row?.text).slice(0, 6).map((row) => `<div class="workout-next-row ${escapeAttr(row.kind || 'same')}"><span>${row.kind === 'increase' ? '↗' : row.kind === 'reduce' ? '↘' : '→'}</span><div><strong>${escapeHTML(row.exerciseName || getExercise(row.exerciseId)?.name || 'Упражнение')}</strong><small>${escapeHTML(row.text)}</small>${row.reason ? `<em>${escapeHTML(row.reason)}</em>` : ''}</div></div>`).join('')}</div>` : ''}
       <button class="button primary full" data-close type="button" style="margin-top:16px">Готово</button>
     `);
   }
 
-  async function finishWorkout() {
-    clearDraftSaveTimer();
+  async function finishWorkout(advanceCycle = null) {
     const workout = state.currentWorkout;
+    if (!workout || workout.status === 'completed') return;
+    clearDraftSaveTimer();
+    const isCycleWorkout = workout.shouldAdvanceCycle !== false;
+    const shouldAdvanceCycle = isCycleWorkout && (typeof advanceCycle === 'boolean' ? advanceCycle : true);
     workout.status = 'completed';
     workout.finishedAt = new Date().toISOString();
     workout.durationSec = elapsedSeconds(workout.startedAt);
     workout.completionPct = workoutCompletion(workout);
+    workout.finishedEarly = workout.completionPct < 100;
+    workout.cycleAction = isCycleWorkout ? (shouldAdvanceCycle ? 'advance' : 'repeat') : 'not_applicable';
     workout.totalLoadKg = calculateLoad(workout);
     workout.records = calculateWorkoutRecords(workout, state.workouts);
     workout.progression = workout.exercises.map((result) => postWorkoutSuggestion(result, workout));
     await DB.put('workouts', workout);
-    const shouldAdvanceCycle = workout.shouldAdvanceCycle !== false;
     if (shouldAdvanceCycle) {
       const program = state.programs.find((item) => item.id === workout.programId) || getActiveProgram();
       const nextIndex = (Number(workout.dayIndex) + 1) % Math.max(program.days.length, 1);
@@ -10317,6 +10334,9 @@
   function smartPostWorkoutRecommendation(result, workout = null) {
     const exercise = getExercise(result.exerciseId) || { defaults: result.defaults || {}, name: result.name };
     const metrics = progressionMetrics(result);
+    const earlyFinish = Boolean(workout?.finishedEarly) && !metrics.fullCompletion;
+    const hasPain = metrics.discomfort || resultHasHighPain(result, workout);
+    const hasFailure = metrics.failureCount > 0 || result.feedback === 'failure';
     const history = exerciseHistoryResults(result.exerciseId, 3);
     const previous = history[0]?.result ? progressionMetrics(history[0].result) : null;
     const confidence = history.length >= 3 ? 'высокая' : history.length >= 1 ? 'средняя' : 'начальная';
@@ -10328,9 +10348,18 @@
       previousDate: history[0]?.workout?.startedAt || null,
     };
     if (result.skipped || !metrics.completedSets) {
-      return { ...base, kind: 'reduce', title: 'Вернуться спокойно', text: 'Упражнение не выполнено — в следующий раз начни без повышения нагрузки.', reason: 'нет завершённых подходов' };
+      const shouldReduce = hasPain || hasFailure;
+      return {
+        ...base,
+        kind: shouldReduce ? 'reduce' : 'same',
+        title: shouldReduce ? 'Вернуться спокойно' : 'Без изменения нагрузки',
+        text: shouldReduce
+          ? 'Есть отказ или дискомфорт — в следующий раз начни без повышения нагрузки.'
+          : 'Упражнение не выполнено — это не причина снижать вес. Начни с прошлой комфортной нагрузки.',
+        reason: shouldReduce ? 'отмечен отказ, дискомфорт или боль' : 'нет завершённых подходов',
+      };
     }
-    if (metrics.discomfort || resultHasHighPain(result, workout)) {
+    if (hasPain) {
       const nextWeight = metrics.maxWeight > 0 ? roundHalf(metrics.maxWeight * 0.9) : null;
       return { ...base, kind: 'reduce', title: 'Сначала комфорт', weightKg: nextWeight, text: nextWeight ? `Не повышать. Начни примерно с ${formatKg(nextWeight)} кг или выбери замену.` : 'Не повышать нагрузку; сократи амплитуду или выбери замену.', reason: 'отмечен дискомфорт или боль' };
     }
@@ -10338,9 +10367,12 @@
       const field = exercise.defaults.unit === 'minutes' ? 'durationMin' : 'durationSec';
       const unit = exercise.defaults.unit === 'minutes' ? 'мин' : 'сек';
       const current = Math.max(...metrics.done.map((set) => Number(set[field]) || 0));
-      if (!metrics.fullCompletion || metrics.failureCount || metrics.hardRatio >= 0.5) {
+      if (hasFailure || metrics.hardRatio >= 0.5 || (!metrics.fullCompletion && !earlyFinish)) {
         const next = Math.max(1, Math.round(current * 0.9));
         return { ...base, kind: 'reduce', title: 'Сделать легче', duration: next, text: `Следующий раз: около ${next} ${unit} без выхода на предел.`, reason: 'часть работы была тяжёлой или не завершена' };
+      }
+      if (earlyFinish) {
+        return { ...base, kind: 'same', title: 'Продолжить без снижения', duration: current, text: `Досрочное завершение — не причина снижать нагрузку. Начни примерно с ${current} ${unit}.`, reason: 'оценены только фактически выполненные подходы' };
       }
       if (metrics.done.every((set) => set.difficulty === 'easy')) {
         const add = exercise.defaults.unit === 'minutes' ? Math.max(1, Math.round(current * 0.1)) : Math.max(5, Math.round(current * 0.1));
@@ -10348,9 +10380,12 @@
       }
       return { ...base, kind: 'same', title: 'Закрепить', duration: current, text: `Повтори около ${current} ${unit}.`, reason: 'нагрузка была рабочей' };
     }
-    if (!metrics.fullCompletion || metrics.failureCount) {
+    if (hasFailure || (!metrics.fullCompletion && !earlyFinish)) {
       const nextWeight = metrics.maxWeight > 0 ? roundHalf(metrics.maxWeight * 0.95) : null;
-      return { ...base, kind: 'reduce', title: 'Сделать устойчивее', weightKg: nextWeight, text: nextWeight ? `Попробуй ${formatKg(nextWeight)} кг и выполни все подходы без отказа.` : 'Снизь повторения на 1–2 и закончи все подходы.', reason: 'были незавершённые подходы или отказ' };
+      return { ...base, kind: 'reduce', title: 'Сделать устойчивее', weightKg: nextWeight, text: nextWeight ? `Попробуй ${formatKg(nextWeight)} кг и выполни все подходы без отказа.` : 'Снизь повторения на 1–2 и закончи все подходы.', reason: hasFailure ? 'был отказ при выполнении' : 'были незавершённые подходы' };
+    }
+    if (earlyFinish) {
+      return { ...base, kind: 'same', title: 'Продолжить без снижения', weightKg: metrics.maxWeight || null, text: metrics.maxWeight ? `Досрочное завершение — не причина снижать вес. Начни с ${formatKg(metrics.maxWeight)} кг и оцени готовность по самочувствию.` : 'Досрочное завершение — не причина снижать нагрузку. Повтори прошлый рабочий вариант.', reason: 'оценены только фактически выполненные подходы' };
     }
     if (metrics.hardRatio >= 0.5 || result.feedback === 'hard') {
       return { ...base, kind: 'same', title: 'Оставить нагрузку', weightKg: metrics.maxWeight || null, text: metrics.maxWeight ? `Оставь ${formatKg(metrics.maxWeight)} кг и закрепи технику.` : 'Повтори тот же объём.', reason: 'больше половины подходов были тяжёлыми' };
